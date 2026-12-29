@@ -1,0 +1,49 @@
+namespace blood_pci
+
+/// Benchmarks strict Luhn + BIN + per-network PAN validation paired with PCI-DSS display masking.
+pub fn bench_validate_and_mask_pan(mut b: std.perf.Bencher) -> u64 {
+    let pans: [str; 4] = [
+        "4242424242424242",
+        "5555555555554444",
+        "378282246310005",
+        "6011111111111117",
+    ]
+    let total_len: u64 = 0
+    while b.step() {
+        for i in 0..4 {
+            let p: str = pans[i]
+            let res: Result<CardNetwork, Error> = try validate_pan(p)
+            assert res.is_ok()
+            let masked: str = mask_pan(p)
+            total_len += masked.len()
+        }
+    }
+    total_len.black_box()
+}
+
+/// Benchmarks deterministic BIN/IIN network classification across major global schemes.
+pub fn bench_classify_bin(mut b: std.perf.Bencher) -> u64 {
+    let bins: [str; 8] = [
+        "424242",
+        "555555",
+        "272099",
+        "378282",
+        "601111",
+        "353011",
+        "305693",
+        "622126",
+    ]
+    let acc: u64 = 0
+    while b.step() {
+        for i in 0..8 {
+            let net: Result<CardNetwork, Error> = try classify_bin(bins[i])
+            assert net.is_ok()
+            if net is .Ok(n) {
+                if n != CardNetwork.Unknown {
+                    acc += 1
+                }
+            }
+        }
+    }
+    acc.black_box()
+}

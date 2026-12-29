@@ -1,0 +1,534 @@
+namespace blood_pci
+
+// =============================================================================
+// 1. Luhn Validation, Check-Digit Computation, and PAN Normalization Tests
+// =============================================================================
+
+test "validate_luhn enforces exact length bounds (12..=19), ASCII digits, and mod-10 checksum" {
+    // Valid PANs across every length 12..=19 (also exercises doubling digits 0..9 across >9 boundary)
+    let valid_pans: Vec<str> = [
+        "400000000002",        // 12 digits
+        "4111111111119",       // 13 digits (Visa-13)
+        "30569309025904",      // 14 digits (Diners-14)
+        "378282246310005",     // 15 digits (Amex-15)
+        "4242424242424242",    // 16 digits (Visa-16)
+        "4111111111111111",    // 16 digits (Visa-16)
+        "5555555555554444",    // 16 digits (Mastercard-16)
+        "6011111111111117",    // 16 digits (Discover-16)
+        "3530111333300000",    // 16 digits (JCB-16)
+        "62212600000000001",   // 17 digits (UnionPay-17)
+        "622126000000000000",  // 18 digits (UnionPay-18)
+        "4111119876543210985", // 19 digits (Visa-19)
+        "000000000000",        // 12 zeros (boundary '0')
+        "9999999999999995",    // 15 nines + check 5 (boundary '9' & doubled > 9)
+    ]
+    for pan in valid_pans {
+        validate_luhn(pan)?
+    }
+
+    // Empty and length boundary rejections (11 too short, 20 too long)
+    assert (try validate_luhn("")) == .Err(Error.EmptyInput)
+    assert (try validate_luhn("79927398713")) == .Err(Error.InvalidLength)
+    assert (try validate_luhn("41111198765432109840")) == .Err(Error.InvalidLength)
+
+    // Non-ASCII-digit boundary bytes: '/' (0x2F), ':' (0x3A), space, hyphen, letter, newline
+    assert (try validate_luhn("424242424242424/")) == .Err(Error.InvalidCharacter)
+    assert (try validate_luhn("424242424242424:")) == .Err(Error.InvalidCharacter)
+    assert (try validate_luhn("4242 4242 4242 424")) == .Err(Error.InvalidCharacter)
+    assert (try validate_luhn("4242-4242-4242-424")) == .Err(Error.InvalidCharacter)
+    assert (try validate_luhn("424242424242424a")) == .Err(Error.InvalidCharacter)
+    assert (try validate_luhn("424242424242424\n")) == .Err(Error.InvalidCharacter)
+
+    // Single-digit corruption at check digit, doubled position, and non-doubled position
+    assert (try validate_luhn("4242424242424243")) == .Err(Error.InvalidLuhn)
+    assert (try validate_luhn("4242424242424252")) == .Err(Error.InvalidLuhn)
+    assert (try validate_luhn("5242424242424242")) == .Err(Error.InvalidLuhn)
+}
+
+test "validate_luhn_len custom bounds and doubling boundary (d=4 vs d=5)" {
+    // d=4 doubled=8 -> 8+2=10 (valid); d=5 doubled=10->1 -> 1+9=10 (valid), 1+0=1 (invalid)
+    validate_luhn_len("42", 2, 2)?
+    validate_luhn_len("59", 2, 2)?
+    assert (try validate_luhn_len("50", 2, 2)) == .Err(Error.InvalidLuhn)
+    validate_luhn_len("79927398713", 11, 11)?
+    assert (try validate_luhn_len("79927398714", 11, 11)) == .Err(Error.InvalidLuhn)
+
+    // Invalid bounds & exact boundary checks
+    assert (try validate_luhn_len("", 1, 19)) == .Err(Error.EmptyInput)
+    assert (try validate_luhn_len("0", 0, 19)) == .Err(Error.InvalidLength)
+    assert (try validate_luhn_len("42", 3, 2)) == .Err(Error.InvalidLength)
+    assert (try validate_luhn_len("42", 3, 5)) == .Err(Error.InvalidLength)
+    assert (try validate_luhn_len("424242", 2, 5)) == .Err(Error.InvalidLength)
+    validate_luhn_len("0", 1, 1)?
+}
+
+test "compute_luhn_check_digit covers 0..=9 check digits, doubling threshold, and errors" {
+    assert (try compute_luhn_check_digit("")) == .Err(Error.EmptyInput)
+    assert (try compute_luhn_check_digit("4111/")) == .Err(Error.InvalidCharacter)
+    assert (try compute_luhn_check_digit("4111:")) == .Err(Error.InvalidCharacter)
+    assert (try compute_luhn_check_digit("4111 1")) == .Err(Error.InvalidCharacter)
+
+    // Check digit == 0 (rem == 0 branch)
+    assert compute_luhn_check_digit("0")? == 0u8
+    assert compute_luhn_check_digit("5555555555")? == 0u8
+    // Doubling boundary: d=4 (8 -> check 2), d=5 (10-9=1 -> check 9), d=9 (18-9=9 -> check 1)
+    assert compute_luhn_check_digit("4")? == 2u8
+    assert compute_luhn_check_digit("5")? == 9u8
+    assert compute_luhn_check_digit("9")? == 1u8
+    // Standard card payloads
+    assert compute_luhn_check_digit("411111111111111")? == 1u8
+    assert compute_luhn_check_digit("424242424242424")? == 2u8
+    assert compute_luhn_check_digit("37828224631000")? == 5u8
+    assert compute_luhn_check_digit("601111111111111")? == 7u8
+    assert compute_luhn_check_digit("7992739871")? == 3u8
+    assert compute_luhn_check_digit("01234567890")? == 3u8
+    validate_luhn("012345678903")?
+}
+
+test "format_pan_normalized strips spaces and hyphens and rejects invalid chars/lengths" {
+    assert format_pan_normalized("4242424242424242")? == "4242424242424242"
+    assert format_pan_normalized("4242 4242 4242 4242")? == "4242424242424242"
+    assert format_pan_normalized("4242-4242-4242-4242")? == "4242424242424242"
+    assert format_pan_normalized(" 0000-1111 2222-9999 ")? == "0000111122229999"
+    // Exact digit length boundaries: 12 and 19 succeed; 11 and 20 fail
+    assert format_pan_normalized("1234-5678-9012")? == "123456789012"
+    assert format_pan_normalized("1234 5678 9012 3456 789")? == "1234567890123456789"
+    assert (try format_pan_normalized("1234-5678-901")) == .Err(Error.InvalidLength)
+    assert (try format_pan_normalized("1234 5678 9012 3456 7890")) == .Err(Error.InvalidLength)
+    assert (try format_pan_normalized("   ---   ")) == .Err(Error.InvalidLength)
+
+    // Raw length cap boundary: 64 bytes ok, 65 bytes rejected
+    let padded64: str = "4242424242424242                                                "
+    assert padded64.len() == 64
+    assert format_pan_normalized(padded64)? == "4242424242424242"
+    let padded65: str = "4242424242424242                                                 "
+    assert padded65.len() == 65
+    assert (try format_pan_normalized(padded65)) == .Err(Error.InvalidLength)
+
+    // Empty and invalid characters (including '/', ':', tab, newline, alpha)
+    assert (try format_pan_normalized("")) == .Err(Error.EmptyInput)
+    assert (try format_pan_normalized("4242/4242/4242/4242")) == .Err(Error.InvalidCharacter)
+    assert (try format_pan_normalized("4242:4242:4242:4242")) == .Err(Error.InvalidCharacter)
+    assert (try format_pan_normalized("4242\t4242\t4242\t4242")) == .Err(Error.InvalidCharacter)
+    assert (try format_pan_normalized("424242424242424a")) == .Err(Error.InvalidCharacter)
+}
+
+// =============================================================================
+// 2. BIN/IIN Classification, Custom Rules, PAN Length, and CVV Validation Tests
+// =============================================================================
+
+test "extract_bin enforces 6..=8 digit BIN length and full-string digit purity" {
+    assert extract_bin("4111119876541111", 6)? == "411111"
+    assert extract_bin("4111119876541111", 7)? == "4111119"
+    assert extract_bin("4111119876541111", 8)? == "41111198"
+    assert extract_bin("000009", 6)? == "000009"
+    assert extract_bin("4111119876543210984", 8)? == "41111198"
+
+    assert (try extract_bin("", 6)) == .Err(Error.EmptyInput)
+    assert (try extract_bin("4111119876541111", 5)) == .Err(Error.InvalidBin)
+    assert (try extract_bin("4111119876541111", 9)) == .Err(Error.InvalidBin)
+    assert (try extract_bin("41111", 6)) == .Err(Error.InvalidBin)
+    assert (try extract_bin("4111119", 8)) == .Err(Error.InvalidBin)
+    assert (try extract_bin("41111198765432109840", 8)) == .Err(Error.InvalidBin)
+    assert (try extract_bin("411111987654111/", 6)) == .Err(Error.InvalidCharacter)
+    assert (try extract_bin("411111987654111:", 6)) == .Err(Error.InvalidCharacter)
+}
+
+test "classify_bin covers every card network IIN range (positive and exact negative boundaries)" {
+    // Visa: 4
+    assert classify_bin("400000")? == CardNetwork.Visa
+    assert classify_bin("499999")? == CardNetwork.Visa
+    assert classify_bin("4242424242424242")? == CardNetwork.Visa
+    assert classify_bin("500000")? == CardNetwork.Unknown
+
+    // Mastercard: 51-55 and 2221-2720
+    assert classify_bin("510000")? == CardNetwork.Mastercard
+    assert classify_bin("559999")? == CardNetwork.Mastercard
+    assert classify_bin("509999")? == CardNetwork.Unknown
+    assert classify_bin("560000")? == CardNetwork.Unknown
+    assert classify_bin("222100")? == CardNetwork.Mastercard
+    assert classify_bin("272099")? == CardNetwork.Mastercard
+    assert classify_bin("222099")? == CardNetwork.Unknown
+    assert classify_bin("272100")? == CardNetwork.Unknown
+
+    // Amex: 34, 37
+    assert classify_bin("340000")? == CardNetwork.Amex
+    assert classify_bin("349999")? == CardNetwork.Amex
+    assert classify_bin("370000")? == CardNetwork.Amex
+    assert classify_bin("379999")? == CardNetwork.Amex
+    assert classify_bin("339999")? == CardNetwork.Unknown
+    assert classify_bin("350000")? == CardNetwork.Unknown
+
+    // Discover: 6011, 644-649, 65
+    assert classify_bin("601100")? == CardNetwork.Discover
+    assert classify_bin("601199")? == CardNetwork.Discover
+    assert classify_bin("601099")? == CardNetwork.Unknown
+    assert classify_bin("601200")? == CardNetwork.Unknown
+    assert classify_bin("644000")? == CardNetwork.Discover
+    assert classify_bin("649999")? == CardNetwork.Discover
+    assert classify_bin("643999")? == CardNetwork.Unknown
+    assert classify_bin("650000")? == CardNetwork.Discover
+    assert classify_bin("659999")? == CardNetwork.Discover
+    assert classify_bin("660000")? == CardNetwork.Unknown
+
+    // JCB: 3528-3589
+    assert classify_bin("352800")? == CardNetwork.Jcb
+    assert classify_bin("358999")? == CardNetwork.Jcb
+    assert classify_bin("352799")? == CardNetwork.Unknown
+    assert classify_bin("359000")? == CardNetwork.Unknown
+
+    // DinersClub: 300-305, 36, 38-39
+    assert classify_bin("300000")? == CardNetwork.DinersClub
+    assert classify_bin("305999")? == CardNetwork.DinersClub
+    assert classify_bin("299999")? == CardNetwork.Unknown
+    assert classify_bin("306000")? == CardNetwork.Unknown
+    assert classify_bin("360000")? == CardNetwork.DinersClub
+    assert classify_bin("369999")? == CardNetwork.DinersClub
+    assert classify_bin("380000")? == CardNetwork.DinersClub
+    assert classify_bin("399999")? == CardNetwork.DinersClub
+
+    // UnionPay: 62
+    assert classify_bin("620000")? == CardNetwork.UnionPay
+    assert classify_bin("629999")? == CardNetwork.UnionPay
+    assert classify_bin("619999")? == CardNetwork.Unknown
+    assert classify_bin("630000")? == CardNetwork.Unknown
+
+    // Input errors
+    assert (try classify_bin("")) == .Err(Error.EmptyInput)
+    assert (try classify_bin("41111")) == .Err(Error.InvalidBin)
+    assert (try classify_bin("41111198765432109840")) == .Err(Error.InvalidBin)
+    assert (try classify_bin("41111/")) == .Err(Error.InvalidCharacter)
+    assert (try classify_bin("41111:")) == .Err(Error.InvalidCharacter)
+}
+
+test "classify_bin_with_rules supports 6-to-8 digit domestic Eftpos tables and validates rules" {
+    let rules: [BinRule] = [
+        BinRule { min_prefix: 45648010, max_prefix: 45648099, prefix_digits: 8u8, network: CardNetwork.Eftpos },
+        BinRule { min_prefix: 501900, max_prefix: 501999, prefix_digits: 6u8, network: CardNetwork.Eftpos },
+        BinRule { min_prefix: 508800, max_prefix: 508800, prefix_digits: 6u8, network: CardNetwork.Eftpos },
+    ]
+    // 8-digit co-badged Eftpos rule matches exact bounds and overrides Visa
+    assert classify_bin_with_rules("4564801012345678", rules)? == CardNetwork.Eftpos
+    assert classify_bin_with_rules("45648099", rules)? == CardNetwork.Eftpos
+    // Exact single-BIN rule (min_prefix == max_prefix)
+    assert classify_bin_with_rules("508800", rules)? == CardNetwork.Eftpos
+    // Just outside 8-digit range or only 6 digits supplied -> falls back to Visa
+    assert classify_bin_with_rules("4564800912345678", rules)? == CardNetwork.Visa
+    assert classify_bin_with_rules("4564810012345678", rules)? == CardNetwork.Visa
+    assert classify_bin_with_rules("456480", rules)? == CardNetwork.Visa
+
+    // 6-digit domestic Eftpos rule
+    assert classify_bin_with_rules("501900", rules)? == CardNetwork.Eftpos
+    assert classify_bin_with_rules("5019991234567890", rules)? == CardNetwork.Eftpos
+    assert classify_bin_with_rules("501899", rules)? == CardNetwork.Unknown
+    assert classify_bin_with_rules("502000", rules)? == CardNetwork.Unknown
+
+    // Input and rule error validation
+    assert (try classify_bin_with_rules("", rules)) == .Err(Error.EmptyInput)
+    assert (try classify_bin_with_rules("45648", rules)) == .Err(Error.InvalidBin)
+    assert (try classify_bin_with_rules("45648010123456789012", rules)) == .Err(Error.InvalidBin)
+    assert (try classify_bin_with_rules("45648/", rules)) == .Err(Error.InvalidCharacter)
+    assert (try classify_bin_with_rules("45648:", rules)) == .Err(Error.InvalidCharacter)
+
+    let bad_short: [BinRule] = [BinRule { min_prefix: 10000, max_prefix: 19999, prefix_digits: 5u8, network: CardNetwork.Eftpos }]
+    let bad_long: [BinRule] = [BinRule { min_prefix: 100000000, max_prefix: 199999999, prefix_digits: 9u8, network: CardNetwork.Eftpos }]
+    let bad_order: [BinRule] = [BinRule { min_prefix: 501999, max_prefix: 501900, prefix_digits: 6u8, network: CardNetwork.Eftpos }]
+    assert (try classify_bin_with_rules("45648010", bad_short)) == .Err(Error.InvalidBin)
+    assert (try classify_bin_with_rules("45648010", bad_long)) == .Err(Error.InvalidBin)
+    assert (try classify_bin_with_rules("45648010", bad_order)) == .Err(Error.InvalidBin)
+}
+
+test "per-network PAN length rules, CVV/CVC rules, and validate_pan end-to-end" {
+    // Visa: 13, 16, 19 only
+    assert is_valid_pan_length(CardNetwork.Visa, 13)
+    assert is_valid_pan_length(CardNetwork.Visa, 16)
+    assert is_valid_pan_length(CardNetwork.Visa, 19)
+    assert !is_valid_pan_length(CardNetwork.Visa, 12)
+    assert !is_valid_pan_length(CardNetwork.Visa, 14)
+    assert !is_valid_pan_length(CardNetwork.Visa, 15)
+    assert !is_valid_pan_length(CardNetwork.Visa, 17)
+    assert !is_valid_pan_length(CardNetwork.Visa, 18)
+    assert !is_valid_pan_length(CardNetwork.Visa, 20)
+
+    // Mastercard: 16 only
+    assert is_valid_pan_length(CardNetwork.Mastercard, 16)
+    assert !is_valid_pan_length(CardNetwork.Mastercard, 15)
+    assert !is_valid_pan_length(CardNetwork.Mastercard, 17)
+
+    // Amex: 15 only
+    assert is_valid_pan_length(CardNetwork.Amex, 15)
+    assert !is_valid_pan_length(CardNetwork.Amex, 14)
+    assert !is_valid_pan_length(CardNetwork.Amex, 16)
+
+    // Discover, Jcb, UnionPay, Eftpos: 16..=19
+    for net in [CardNetwork.Discover, CardNetwork.Jcb, CardNetwork.UnionPay, CardNetwork.Eftpos] {
+        assert !is_valid_pan_length(net, 15)
+        assert is_valid_pan_length(net, 16)
+        assert is_valid_pan_length(net, 19)
+        assert !is_valid_pan_length(net, 20)
+    }
+
+    // DinersClub: 14..=19
+    assert !is_valid_pan_length(CardNetwork.DinersClub, 13)
+    assert is_valid_pan_length(CardNetwork.DinersClub, 14)
+    assert is_valid_pan_length(CardNetwork.DinersClub, 19)
+    assert !is_valid_pan_length(CardNetwork.DinersClub, 20)
+
+    // Unknown: 12..=19
+    assert !is_valid_pan_length(CardNetwork.Unknown, 11)
+    assert is_valid_pan_length(CardNetwork.Unknown, 12)
+    assert is_valid_pan_length(CardNetwork.Unknown, 19)
+    assert !is_valid_pan_length(CardNetwork.Unknown, 20)
+
+    // CVV/CVC rules: 4 digits Amex, 3 digits all others
+    assert expected_cvv_len(CardNetwork.Amex) == 4
+    validate_cvv(CardNetwork.Amex, "0009")?
+    assert (try validate_cvv(CardNetwork.Amex, "")) == .Err(Error.EmptyInput)
+    assert (try validate_cvv(CardNetwork.Amex, "123")) == .Err(Error.InvalidCvv)
+    assert (try validate_cvv(CardNetwork.Amex, "12345")) == .Err(Error.InvalidCvv)
+    assert (try validate_cvv(CardNetwork.Amex, "12/4")) == .Err(Error.InvalidCharacter)
+    assert (try validate_cvv(CardNetwork.Amex, "12:4")) == .Err(Error.InvalidCharacter)
+
+    for net in [
+        CardNetwork.Visa,
+        CardNetwork.Mastercard,
+        CardNetwork.Discover,
+        CardNetwork.Jcb,
+        CardNetwork.DinersClub,
+        CardNetwork.UnionPay,
+        CardNetwork.Eftpos,
+        CardNetwork.Unknown,
+    ] {
+        assert expected_cvv_len(net) == 3
+        validate_cvv(net, "059")?
+        assert (try validate_cvv(net, "12")) == .Err(Error.InvalidCvv)
+        assert (try validate_cvv(net, "1234")) == .Err(Error.InvalidCvv)
+    }
+
+    // validate_pan end-to-end (Luhn + BIN + per-network length)
+    assert validate_pan("4242424242424242")? == CardNetwork.Visa
+    assert validate_pan("378282246310005")? == CardNetwork.Amex
+    assert validate_pan("5555555555554444")? == CardNetwork.Mastercard
+    assert validate_pan("30569309025904")? == CardNetwork.DinersClub
+    // Valid Luhn 15-digit Visa fails per-network length check
+    let visa15_chk: u8 = compute_luhn_check_digit("41111111111111")?
+    let visa15_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    visa15_buf.push_str("41111111111111")
+    visa15_buf.push_byte('0' + visa15_chk)
+    let visa15: str = visa15_buf.to_str() ?? ""
+    validate_luhn(visa15)?
+    assert (try validate_pan(visa15)) == .Err(Error.InvalidLength)
+    assert (try validate_pan("4242424242424243")) == .Err(Error.InvalidLuhn)
+}
+
+// =============================================================================
+// 3. Monotonic Sensitivity Lattice, PAN/Track/CVV/PIN Masking, and SensitiveField
+// =============================================================================
+
+test "monotonic Sensitivity lattice (Public < MaskedPan < Secret) and strictest_sensitivity" {
+    assert Sensitivity.Public < Sensitivity.MaskedPan
+    assert Sensitivity.MaskedPan < Sensitivity.Secret
+    assert Sensitivity.Public < Sensitivity.Secret
+
+    // Complete 3x3 lattice join truth table
+    assert strictest_sensitivity(Sensitivity.Public, Sensitivity.Public) == Sensitivity.Public
+    assert strictest_sensitivity(Sensitivity.Public, Sensitivity.MaskedPan) == Sensitivity.MaskedPan
+    assert strictest_sensitivity(Sensitivity.Public, Sensitivity.Secret) == Sensitivity.Secret
+
+    assert strictest_sensitivity(Sensitivity.MaskedPan, Sensitivity.Public) == Sensitivity.MaskedPan
+    assert strictest_sensitivity(Sensitivity.MaskedPan, Sensitivity.MaskedPan) == Sensitivity.MaskedPan
+    assert strictest_sensitivity(Sensitivity.MaskedPan, Sensitivity.Secret) == Sensitivity.Secret
+
+    assert strictest_sensitivity(Sensitivity.Secret, Sensitivity.Public) == Sensitivity.Secret
+    assert strictest_sensitivity(Sensitivity.Secret, Sensitivity.MaskedPan) == Sensitivity.Secret
+    assert strictest_sensitivity(Sensitivity.Secret, Sensitivity.Secret) == Sensitivity.Secret
+}
+
+test "mask_pan boundaries (0, 1, 4, 5, 15, 16, 19, non-digit) and track/cvv/pin redactors" {
+    // Length 0 -> [REDACTED]
+    assert mask_pan("") == "[REDACTED]"
+    // Digit-only lengths 1..=4 -> ****
+    assert mask_pan("0") == "****"
+    assert mask_pan("9") == "****"
+    assert mask_pan("1234") == "****"
+    // Digit-only lengths 5..=15 -> leading * + last 4 only
+    assert mask_pan("01239") == "*1239"
+    assert mask_pan("411111222233333") == "***********3333"
+    // Digit-only lengths >= 16 -> first 6 + * + last 4
+    assert mask_pan("0000001111119999") == "000000******9999"
+    assert mask_pan("4111119876541111") == "411111******1111"
+    assert mask_pan("4111119876543211111") == "411111*********1111"
+    // Non-digits at ANY length (1, 4, 5, 16) -> [REDACTED]
+    assert mask_pan("/") == "[REDACTED]"
+    assert mask_pan(":") == "[REDACTED]"
+    assert mask_pan("12a4") == "[REDACTED]"
+    assert mask_pan("1234a") == "[REDACTED]"
+    assert mask_pan("4111/12222331111") == "[REDACTED]"
+    assert mask_pan("4111:12222331111") == "[REDACTED]"
+    assert mask_pan("4111-1111-1111-1111") == "[REDACTED]"
+    assert mask_pan("4111 1111 1111 1111") == "[REDACTED]"
+
+    // Track 1, Track 2, CVV, PIN unconditional redaction
+    assert mask_track1("%B4111111111111111^DOE/JANE^29121010000000000000?") == "[REDACTED_TRACK]"
+    assert mask_track2(";4111111111111111=29121010000000000000?") == "[REDACTED_TRACK]"
+    assert mask_cvv("123") == "[REDACTED_CVV]"
+    assert mask_cvv("1234") == "[REDACTED_CVV]"
+    assert mask_pin("041234FFFFFFFFFF") == "[REDACTED_PIN]"
+}
+
+test "sanitize_log_public escapes framing, quotes, spaces, and control/non-ASCII bytes" {
+    assert sanitize_log_public("") == ""
+    assert sanitize_log_public("AUTH_00!~") == "AUTH_00!~"
+    // Every required escape class: \, ], =, ", ', space (0x20), control bytes (0x00, \t, \n, \r, 0x1F, 0x7F)
+    let raw: str = "a\\b]c=d\"e'f g\x00\t\n\r\x1F!~\x7F"
+    let expected: str = "a\\\\b\\]c\\=d\\\"e\\'f\\x20g\\x00\\x09\\x0A\\x0D\\x1F!~\\x7F"
+    assert sanitize_log_public(raw) == expected
+
+    // Log-forging injection vector neutralized to single line with escaped delimiters
+    let attack: str = "ok]\n[level=INFO user=\"admin\" note='bypass'"
+    assert sanitize_log_public(attack) == "ok\\]\\x0A[level\\=INFO\\x20user\\=\\\"admin\\\"\\x20note\\=\\'bypass\\'"
+}
+
+test "SensitiveField Show always masks, raw_unsafe opts in, and escalate is strictly monotonic" {
+    let f_pub: SensitiveField = SensitiveField.from_public("TX=1 \"ok\"")
+    let f_pan: SensitiveField = SensitiveField.pan("4111119876541111")
+    let f_sec: SensitiveField = SensitiveField.secret("999")
+    let f_new: SensitiveField = SensitiveField.new("1234", Sensitivity.MaskedPan)
+
+    assert f_pub.sensitivity() == Sensitivity.Public
+    assert f_pan.sensitivity() == Sensitivity.MaskedPan
+    assert f_sec.sensitivity() == Sensitivity.Secret
+    assert f_new.sensitivity() == Sensitivity.MaskedPan
+
+    // std.Show interpolation ALWAYS masks/sanitizes — never emits raw PAN or secret
+    assert "${f_pub}" == "TX\\=1\\x20\\\"ok\\\""
+    assert "${f_pan}" == "411111******1111"
+    assert "${f_sec}" == "[REDACTED]"
+    assert "${f_new}" == "****"
+
+    // Explicit opt-in required to retrieve raw values
+    assert f_pub.raw_unsafe() == "TX=1 \"ok\""
+    assert f_pan.raw_unsafe() == "4111119876541111"
+    assert f_sec.raw_unsafe() == "999"
+
+    // Monotonic escalation: raising works; lowering is ignored
+    let p_to_pan: SensitiveField = f_pub.escalate(Sensitivity.MaskedPan)
+    assert p_to_pan.sensitivity() == Sensitivity.MaskedPan
+    assert "${p_to_pan}" == "[REDACTED]"
+
+    let pan_to_pub: SensitiveField = f_pan.escalate(Sensitivity.Public)
+    assert pan_to_pub.sensitivity() == Sensitivity.MaskedPan
+    assert "${pan_to_pub}" == "411111******1111"
+
+    let pan_to_sec: SensitiveField = f_pan.escalate(Sensitivity.Secret)
+    assert pan_to_sec.sensitivity() == Sensitivity.Secret
+    assert "${pan_to_sec}" == "[REDACTED]"
+
+    let sec_to_pub: SensitiveField = f_sec.escalate(Sensitivity.Public)
+    assert sec_to_pub.sensitivity() == Sensitivity.Secret
+    assert "${sec_to_pub}" == "[REDACTED]"
+
+    let sec_to_pan: SensitiveField = f_sec.escalate(Sensitivity.MaskedPan)
+    assert sec_to_pan.sensitivity() == Sensitivity.Secret
+    assert "${sec_to_pan}" == "[REDACTED]"
+}
+
+// =============================================================================
+// 4. Seeded Property Fuzz Test (Luhn, BIN, Redaction, Log Sanitization)
+// =============================================================================
+
+test "seeded fuzz: luhn roundtrip, bin classification, and redaction invariants never trap" (seed: u64, mut t: std.Tape) {
+    let custom_rules: [BinRule] = [
+        BinRule { min_prefix: 45648010, max_prefix: 45648099, prefix_digits: 8u8, network: CardNetwork.Eftpos },
+    ]
+    for _ in 0..32 {
+        // 1. Random valid digit payload of length 11..=18 -> check digit -> valid 12..=19 PAN
+        let payload_len: u64 = 11 + t.pick(8)
+        let pan_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload_len + 1)
+        let spaced_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload_len + 8)
+        for i in 0..payload_len {
+            let d: u8 = '0' + t.pick(10).to_u8()
+            pan_buf.push_byte(d)
+            spaced_buf.push_byte(d)
+            if i % 4 == 3 {
+                spaced_buf.push_byte(if t.pick(2) == 0 { ' ' } else { '-' })
+            }
+        }
+        let payload: str = pan_buf.to_str() ?? ""
+        let chk: u8 = compute_luhn_check_digit(payload)?
+        pan_buf.push_byte('0' + chk)
+        spaced_buf.push_byte('0' + chk)
+
+        let valid_pan: str = pan_buf.to_str() ?? ""
+        let formatted_pan: str = spaced_buf.to_str() ?? ""
+        validate_luhn(valid_pan)?
+        assert format_pan_normalized(formatted_pan)? == valid_pan
+
+        // Single-digit mutation MUST fail Luhn
+        let mut_idx: u64 = t.pick(valid_pan.len())
+        let bad_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(valid_pan.len())
+        let vb: [u8] = valid_pan
+        for i in 0..vb.len() {
+            if i == mut_idx {
+                let delta: u8 = 1u8 + t.pick(9).to_u8()
+                let nd: u8 = ((vb[i] - '0') + delta) % 10u8
+                bad_buf.push_byte('0' + nd)
+            } else {
+                bad_buf.push_byte(vb[i])
+            }
+        }
+        let bad_pan: str = bad_buf.to_str() ?? ""
+        assert (try validate_luhn(bad_pan)) == .Err(Error.InvalidLuhn)
+
+        // BIN extraction and classification never fail on valid 12..=19 digit PANs
+        let bin6: str = extract_bin(valid_pan, 6)?
+        let bin8: str = extract_bin(valid_pan, 8)?
+        assert bin6.len() == 6 && bin8.len() == 8
+        let net: CardNetwork = classify_bin(valid_pan)?
+        assert classify_bin(bin6)? == net
+        let _ = classify_bin_with_rules(valid_pan, custom_rules)?
+
+        // Masking preserves exact length for 12..=19 digit PANs and never leaks middle digits
+        let masked: str = mask_pan(valid_pan)
+        assert masked.len() == valid_pan.len()
+        let sf: SensitiveField = SensitiveField.pan(valid_pan)
+        assert "${sf}" == masked
+        assert "${sf.escalate(Sensitivity.Secret)}" == "[REDACTED]"
+
+        // 2. Arbitrary ASCII/control bytes into all public APIs: never trap, sanitize_log_public safe
+        let rand_len: u64 = t.pick(28)
+        let rand_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(rand_len)
+        for _ in 0..rand_len {
+            // Valid ASCII bytes 0x00..=0x7F so UTF-8 str conversion always succeeds
+            rand_buf.push_byte(t.pick(128).to_u8())
+        }
+        let rand_s: str = rand_buf.to_str() ?? ""
+        let _ = try validate_luhn(rand_s)
+        let _ = try format_pan_normalized(rand_s)
+        let _ = try classify_bin(rand_s)
+        let _ = mask_pan(rand_s)
+
+        let safe_log: str = sanitize_log_public(rand_s)
+        let sb: [u8] = safe_log
+        let si: u64 = 0
+        while si < sb.len() {
+            let c: u8 = sb[si]
+            assert c >= 0x21u8 && c <= 0x7Eu8
+            if c == '\\' {
+                assert si + 1 < sb.len()
+                let next: u8 = sb[si + 1]
+                assert next == '\\' || next == ']' || next == '=' || next == '"' || next == '\'' || next == 'x'
+                if next == 'x' {
+                    assert si + 3 < sb.len()
+                    si += 4
+                } else {
+                    si += 2
+                }
+            } else {
+                assert c != ' ' && c != '=' && c != ']' && c != '"' && c != '\''
+                si += 1
+            }
+        }
+    }
+    assert seed < std.u64.MAX
+}

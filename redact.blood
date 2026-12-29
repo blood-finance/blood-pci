@@ -1,0 +1,175 @@
+namespace blood_pci
+
+/// Monotonic PCI data sensitivity lattice: `Public < MaskedPan < Secret`.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Sensitivity {
+    Public
+    MaskedPan
+    Secret
+}
+
+/// Lattice join (`a ⊔ b`) returning the stricter of two `Sensitivity` classifications.
+/// Monotonic: never downgrades `Secret` or `MaskedPan` to a weaker level.
+pub fn strictest_sensitivity(a: Sensitivity, b: Sensitivity) -> Sensitivity {
+    match a {
+        .Secret => Sensitivity.Secret
+        .MaskedPan => match b {
+            .Secret => Sensitivity.Secret
+            _ => Sensitivity.MaskedPan
+        }
+        .Public => b
+    }
+}
+
+/// PCI-DSS PAN display masking:
+/// - Preserves first 6 (BIN) and last 4 digits ONLY for ASCII-digit-only inputs with length `>= 16`.
+/// - For ASCII-digit-only inputs with length `5..=15`, masks leading digits and preserves last 4 only.
+/// - For ASCII-digit-only inputs with length `1..=4`, returns `"****"`.
+/// - For empty inputs or any input containing non-ASCII-digit bytes, returns `"[REDACTED]"`.
+pub fn mask_pan(pan: str) -> str {
+    let b: [u8] = pan
+    let n: u64 = b.len()
+    if n == 0 {
+        return "[REDACTED]"
+    }
+    for i in 0..n {
+        if b[i] < '0' || b[i] > '9' {
+            return "[REDACTED]"
+        }
+    }
+    if n <= 4 {
+        return "****"
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    if n >= 16 {
+        for i in 0..6 {
+            out.push_byte(b[i])
+        }
+        for _ in 6..(n - 4) {
+            out.push_byte('*')
+        }
+        for i in (n - 4)..n {
+            out.push_byte(b[i])
+        }
+    } else {
+        for _ in 0..(n - 4) {
+            out.push_byte('*')
+        }
+        for i in (n - 4)..n {
+            out.push_byte(b[i])
+        }
+    }
+    out.to_str() ?? "[REDACTED]"
+}
+
+/// Unconditionally redacts magnetic-stripe Track 1 data.
+pub fn mask_track1(_track: str) -> str {
+    "[REDACTED_TRACK]"
+}
+
+/// Unconditionally redacts magnetic-stripe Track 2 data.
+pub fn mask_track2(_track: str) -> str {
+    "[REDACTED_TRACK]"
+}
+
+/// Unconditionally redacts card verification values (`CVV`/`CVC`/`CID`).
+pub fn mask_cvv(_cvv: str) -> str {
+    "[REDACTED_CVV]"
+}
+
+/// Unconditionally redacts PINs and PIN blocks.
+pub fn mask_pin(_pin: str) -> str {
+    "[REDACTED_PIN]"
+}
+
+/// Sanitizes a public value for unambiguous single-line structured log output.
+/// Escapes `\`, `]`, `=`, `"`, `'`, ASCII space (`0x20`), and all control/non-ASCII bytes
+/// (`<= 0x1F` and `>= 0x7F`).
+pub fn sanitize_log_public(raw: str) -> str {
+    let b: [u8] = raw
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len())
+    for i in 0..b.len() {
+        let ch: u8 = b[i]
+        if ch == '\\' {
+            out.push_str("\\\\")
+        } else if ch == ']' {
+            out.push_str("\\]")
+        } else if ch == '=' {
+            out.push_str("\\=")
+        } else if ch == '"' {
+            out.push_str("\\\"")
+        } else if ch == '\'' {
+            out.push_str("\\'")
+        } else if ch == ' ' {
+            out.push_str("\\x20")
+        } else if ch >= 0x21u8 && ch <= 0x7Eu8 {
+            out.push_byte(ch)
+        } else {
+            out.push_str("\\x")
+            out.push_hex(ch.to_u64(), 2, std.enc.Case.Upper)
+        }
+    }
+    out.to_str() ?? "[INVALID_TEXT]"
+}
+
+/// Redacts a string value according to its `Sensitivity` level.
+pub fn redact_by_sensitivity(sens: Sensitivity, raw: str) -> str {
+    match sens {
+        .Public => sanitize_log_public(raw)
+        .MaskedPan => mask_pan(raw)
+        .Secret => "[REDACTED]"
+    }
+}
+
+/// Opaque sensitivity-tagged field wrapper whose `std.Show` always emits the masked/redacted form.
+/// Raw value access requires an explicit `raw_unsafe()` opt-in call.
+/// Sensitivity is monotonic via `escalate()` and can never be downgraded.
+@derive(Eq)
+pub struct SensitiveField {
+    priv value: str
+    priv sens: Sensitivity
+}
+
+pub fn SensitiveField.new(value: str, sens: Sensitivity) -> SensitiveField {
+    SensitiveField { value: value.clone(), sens }
+}
+
+pub fn SensitiveField.from_public(value: str) -> SensitiveField {
+    SensitiveField { value: value.clone(), sens: Sensitivity.Public }
+}
+
+pub fn SensitiveField.pan(value: str) -> SensitiveField {
+    SensitiveField { value: value.clone(), sens: Sensitivity.MaskedPan }
+}
+
+pub fn SensitiveField.secret(value: str) -> SensitiveField {
+    SensitiveField { value: value.clone(), sens: Sensitivity.Secret }
+}
+
+pub fn SensitiveField.sensitivity(f: SensitiveField) -> Sensitivity {
+    f.sens
+}
+
+/// Returns a copy whose sensitivity is monotonically raised to at least `min_sens`.
+pub fn SensitiveField.escalate(f: SensitiveField, min_sens: Sensitivity) -> SensitiveField {
+    SensitiveField {
+        value: f.value.clone(),
+        sens: strictest_sensitivity(f.sens, min_sens),
+    }
+}
+
+/// Returns the redacted display representation of the field.
+pub fn SensitiveField.redacted(f: SensitiveField) -> str {
+    redact_by_sensitivity(f.sens, f.value)
+}
+
+/// Explicit opt-in returning the unmasked raw underlying value.
+pub fn SensitiveField.raw_unsafe(f: SensitiveField) -> str {
+    f.value.clone()
+}
+
+impl std.Show for SensitiveField {
+    pub fn show(f: SensitiveField, mut out: str) {
+        out.push(f.redacted())
+    }
+}

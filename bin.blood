@@ -1,0 +1,204 @@
+namespace blood_pci
+
+/// Minimum ISO/IEC 7812 BIN/IIN prefix length (legacy 6-digit BIN).
+pub const MIN_BIN_LEN: u64 = 6
+
+/// Maximum ISO/IEC 7812 BIN/IIN prefix length (modern 8-digit IIN).
+pub const MAX_BIN_LEN: u64 = 8
+
+/// Recognized payment card network schemes.
+@derive(Copy, Eq, Hash, Show)
+pub enum CardNetwork {
+    Visa
+    Mastercard
+    Amex
+    Discover
+    Jcb
+    DinersClub
+    UnionPay
+    Eftpos
+    Unknown
+}
+
+/// Deterministic caller-supplied BIN/IIN prefix rule (6, 7, or 8 digits) for domestic
+/// or co-badged routing tables (such as Australian Payments Plus `Eftpos` BIN ranges).
+@derive(Copy, Eq, Hash, Show)
+pub struct BinRule {
+    pub min_prefix: u64
+    pub max_prefix: u64
+    pub prefix_digits: u8
+    pub network: CardNetwork
+}
+
+/// Extracts a 6-to-8 digit ASCII-digit BIN/IIN prefix from a PAN or BIN string.
+/// Rejects invalid `bin_len` outside `6..=8`, empty inputs, inputs shorter than `bin_len`
+/// or longer than `19`, and any non-ASCII-digit bytes across the input.
+pub fn extract_bin(pan: str, bin_len: u64) -> str fails { Error } {
+    let b: [u8] = pan
+    let n: u64 = b.len()
+    if n == 0 {
+        fail Error.EmptyInput
+    }
+    if bin_len < MIN_BIN_LEN || bin_len > MAX_BIN_LEN || n < bin_len || n > MAX_PAN_LEN {
+        fail Error.InvalidBin
+    }
+    for i in 0..n {
+        if b[i] < '0' || b[i] > '9' {
+            fail Error.InvalidCharacter
+        }
+    }
+    pan[0..bin_len].clone()
+}
+
+/// Classifies a 6-to-19 digit ASCII-digit BIN/IIN or PAN against standard ISO/IEC 7812
+/// global card network prefix ranges.
+///
+/// Standard static ranges:
+/// - `Visa`: `4`
+/// - `Mastercard`: `51..=55`, `2221..=2720`
+/// - `Amex`: `34`, `37`
+/// - `Discover`: `6011`, `644..=649`, `65`
+/// - `Jcb`: `3528..=3589`
+/// - `DinersClub`: `300..=305`, `36`, `38..=39`
+/// - `UnionPay`: `62`
+/// - `Eftpos` / domestic co-badged ranges: supply explicit 6–8 digit rules via `classify_bin_with_rules`.
+pub fn classify_bin(bin_or_pan: str) -> CardNetwork fails { Error } {
+    let p6: u64 = parse_prefix_u64(bin_or_pan, MIN_BIN_LEN)?
+    let p1: u64 = p6 / 100_000
+    let p2: u64 = p6 / 10_000
+    let p3: u64 = p6 / 1_000
+    let p4: u64 = p6 / 100
+
+    if p1 == 4 {
+        return CardNetwork.Visa
+    }
+    if (p2 >= 51 && p2 <= 55) || (p4 >= 2221 && p4 <= 2720) {
+        return CardNetwork.Mastercard
+    }
+    if p2 == 34 || p2 == 37 {
+        return CardNetwork.Amex
+    }
+    if p4 == 6011 || (p3 >= 644 && p3 <= 649) || p2 == 65 {
+        return CardNetwork.Discover
+    }
+    if p4 >= 3528 && p4 <= 3589 {
+        return CardNetwork.Jcb
+    }
+    if (p3 >= 300 && p3 <= 305) || p2 == 36 || p2 == 38 || p2 == 39 {
+        return CardNetwork.DinersClub
+    }
+    if p2 == 62 {
+        return CardNetwork.UnionPay
+    }
+    CardNetwork.Unknown
+}
+
+/// Classifies a 6-to-19 digit BIN/IIN or PAN by checking explicit 6–8 digit `rules` first
+/// (in table order, validating each rule's `prefix_digits` in `6..=8` and `min_prefix <= max_prefix`)
+/// before falling back to `classify_bin`.
+pub fn classify_bin_with_rules(bin_or_pan: str, rules: [BinRule]) -> CardNetwork fails { Error } {
+    let b: [u8] = bin_or_pan
+    let n: u64 = b.len()
+    if n == 0 {
+        fail Error.EmptyInput
+    }
+    if n < MIN_BIN_LEN || n > MAX_PAN_LEN {
+        fail Error.InvalidBin
+    }
+    for i in 0..n {
+        if b[i] < '0' || b[i] > '9' {
+            fail Error.InvalidCharacter
+        }
+    }
+    for i in 0..rules.len() {
+        let r: BinRule = rules[i]
+        let pd: u64 = r.prefix_digits.to_u64()
+        if pd < MIN_BIN_LEN || pd > MAX_BIN_LEN || r.min_prefix > r.max_prefix {
+            fail Error.InvalidBin
+        }
+        if n >= pd {
+            let prefix_val: u64 = parse_digits_u64(b, pd)
+            if prefix_val >= r.min_prefix && prefix_val <= r.max_prefix {
+                return r.network
+            }
+        }
+    }
+    classify_bin(bin_or_pan)?
+}
+
+/// Returns whether `len` is a valid PAN digit length for `network`.
+pub fn is_valid_pan_length(network: CardNetwork, len: u64) -> bool {
+    match network {
+        .Visa => len == 13 || len == 16 || len == 19
+        .Mastercard => len == 16
+        .Amex => len == 15
+        .Discover => len >= 16 && len <= 19
+        .Jcb => len >= 16 && len <= 19
+        .DinersClub => len >= 14 && len <= 19
+        .UnionPay => len >= 16 && len <= 19
+        .Eftpos => len >= 16 && len <= 19
+        .Unknown => len >= MIN_PAN_LEN && len <= MAX_PAN_LEN
+    }
+}
+
+/// Returns the expected CVV/CVC/CID digit length for `network` (4 digits for Amex, 3 digits otherwise).
+pub fn expected_cvv_len(network: CardNetwork) -> u64 {
+    match network {
+        .Amex => 4
+        _ => 3
+    }
+}
+
+/// Validates a card security code (`CVV`/`CVC`/`CID`) as strict ASCII digits matching
+/// `expected_cvv_len(network)`.
+pub fn validate_cvv(network: CardNetwork, cvv: str) fails { Error } {
+    let b: [u8] = cvv
+    let n: u64 = b.len()
+    if n == 0 {
+        fail Error.EmptyInput
+    }
+    if n != expected_cvv_len(network) {
+        fail Error.InvalidCvv
+    }
+    for i in 0..n {
+        if b[i] < '0' || b[i] > '9' {
+            fail Error.InvalidCharacter
+        }
+    }
+}
+
+/// Full PAN verification: validates strict ASCII-digit Luhn checksum (`12..=19`),
+/// classifies the card network via BIN prefix, and enforces per-network PAN length rules.
+pub fn validate_pan(pan: str) -> CardNetwork fails { Error } {
+    validate_luhn(pan)?
+    let net: CardNetwork = classify_bin(pan)?
+    if !is_valid_pan_length(net, pan.len()) {
+        fail Error.InvalidLength
+    }
+    net
+}
+
+priv fn parse_prefix_u64(bin_or_pan: str, count: u64) -> u64 fails { Error } {
+    let b: [u8] = bin_or_pan
+    let n: u64 = b.len()
+    if n == 0 {
+        fail Error.EmptyInput
+    }
+    if n < count || n > MAX_PAN_LEN {
+        fail Error.InvalidBin
+    }
+    for i in 0..n {
+        if b[i] < '0' || b[i] > '9' {
+            fail Error.InvalidCharacter
+        }
+    }
+    parse_digits_u64(b, count)
+}
+
+priv fn parse_digits_u64(b: [u8], count: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..count {
+        v = v * 10 + (b[i] - '0').to_u64()
+    }
+    v
+}

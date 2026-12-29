@@ -1,0 +1,127 @@
+namespace blood_pci
+
+/// Recoverable PCI validation, BIN classification, and normalization errors.
+@derive(Copy, Eq, Hash, Show)
+pub enum Error {
+    EmptyInput
+    InvalidCharacter
+    InvalidLength
+    InvalidLuhn
+    InvalidBin
+    InvalidCvv
+}
+
+/// Default ISO/IEC 7812 minimum PAN length accepted by `validate_luhn`.
+pub const MIN_PAN_LEN: u64 = 12
+
+/// Default ISO/IEC 7812 maximum PAN length accepted by `validate_luhn`.
+pub const MAX_PAN_LEN: u64 = 19
+
+/// Maximum raw input length accepted by `format_pan_normalized` (guards against separator flooding).
+pub const MAX_RAW_PAN_LEN: u64 = 64
+
+/// Strict ASCII-digit-only Luhn (mod-10) validator enforcing standard PAN length (`12..=19`).
+/// Rejects empty strings, whitespace, hyphens, and any non-ASCII-digit bytes.
+pub fn validate_luhn(digits: str) fails { Error } {
+    validate_luhn_len(digits, MIN_PAN_LEN, MAX_PAN_LEN)?
+}
+
+/// Strict ASCII-digit-only Luhn (mod-10) validator with caller-specified inclusive length bounds.
+/// Rejects empty input, invalid bounds (`min_len == 0` or `min_len > max_len`), out-of-range length,
+/// non-ASCII-digit bytes, and failing mod-10 checksums.
+pub fn validate_luhn_len(digits: str, min_len: u64, max_len: u64) fails { Error } {
+    let b: [u8] = digits
+    let n: u64 = b.len()
+    if n == 0 {
+        fail Error.EmptyInput
+    }
+    if min_len == 0 || min_len > max_len || n < min_len || n > max_len {
+        fail Error.InvalidLength
+    }
+    let sum: u64 = 0
+    let double_next: bool = false
+    for k in 0..n {
+        let ch: u8 = b[n - 1 - k]
+        if ch < '0' || ch > '9' {
+            fail Error.InvalidCharacter
+        }
+        let d: u64 = (ch - '0').to_u64()
+        if double_next {
+            if d >= 5 {
+                sum += d * 2 - 9
+            } else {
+                sum += d * 2
+            }
+        } else {
+            sum += d
+        }
+        double_next = !double_next
+    }
+    if sum % 10 != 0 {
+        fail Error.InvalidLuhn
+    }
+}
+
+/// Computes the Luhn (mod-10) check digit (`0u8..=9u8`) for a non-empty ASCII-digit payload
+/// (the PAN without its trailing check digit).
+pub fn compute_luhn_check_digit(payload: str) -> u8 fails { Error } {
+    let b: [u8] = payload
+    let n: u64 = b.len()
+    if n == 0 {
+        fail Error.EmptyInput
+    }
+    let sum: u64 = 0
+    let double_next: bool = true
+    for k in 0..n {
+        let ch: u8 = b[n - 1 - k]
+        if ch < '0' || ch > '9' {
+            fail Error.InvalidCharacter
+        }
+        let d: u64 = (ch - '0').to_u64()
+        if double_next {
+            if d >= 5 {
+                sum += d * 2 - 9
+            } else {
+                sum += d * 2
+            }
+        } else {
+            sum += d
+        }
+        double_next = !double_next
+    }
+    let rem: u64 = sum % 10
+    if rem == 0 {
+        0u8
+    } else {
+        (10 - rem).to_u8()
+    }
+}
+
+/// Normalizes a formatted PAN string by stripping ASCII spaces (`' '`) and hyphens (`'-'`)
+/// while rejecting any other non-digit characters, empty inputs, oversized raw inputs (`> 64` bytes),
+/// and normalized digit counts outside `12..=19`.
+pub fn format_pan_normalized(raw: str) -> str fails { Error } {
+    let b: [u8] = raw
+    let n: u64 = b.len()
+    if n == 0 {
+        fail Error.EmptyInput
+    }
+    if n > MAX_RAW_PAN_LEN {
+        fail Error.InvalidLength
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(MAX_PAN_LEN)
+    for i in 0..n {
+        let ch: u8 = b[i]
+        if ch >= '0' && ch <= '9' {
+            out.push_byte(ch)
+        } else if ch == ' ' || ch == '-' {
+            // Permitted grouping separator; stripped during normalization.
+        } else {
+            fail Error.InvalidCharacter
+        }
+    }
+    if out.len() < MIN_PAN_LEN || out.len() > MAX_PAN_LEN {
+        fail Error.InvalidLength
+    }
+    out.to_str() ?? fail Error.InvalidCharacter
+}
