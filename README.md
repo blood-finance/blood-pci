@@ -1,10 +1,10 @@
 # `blood-pci`
 
+**A pure, deterministic, zero-capability (`caps: []`) PCI card-data validation, BIN/IIN classification, and monotonic display-redaction library written in [Blood](https://github.com/anomalyco/blood).**
+
 > **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Not audited and **not** a substitute for PCI-DSS certification, encryption, HSM key management, tokenization, or full cardholder data environment (CDE) controls. Do not deploy to production cardholder data environments without an independent security and PCI-DSS assessment.
 
-**`blood-pci`** is a pure, deterministic, zero-capability (`caps: []`) PCI card-data validation, BIN/IIN classification, and display-redaction library written in [Blood](https://github.com/anomalyco/blood).
-
-The package declares **`caps: []`** in `package.blood`, uses **zero production `needs { ... }` host services**, and performs **zero floating-point operations**.
+Declares **`caps: []`** in `package.blood`, uses **zero production `needs { ... }` host services**, and performs **zero floating-point operations**.
 
 ## Verification & Performance Scorecard
 
@@ -57,6 +57,8 @@ pub fn inspect_card(raw_pan: str, cvv: str) -> str fails { blood_pci.Error } {
     "network=${network} pan=${masked} cvv=${safe_cvv}"
 }
 ```
+
+> Star `blood-pci` to keep strict Luhn validation, BIN classification, and fail-closed `SensitiveField` redaction handy.
 
 ## Verification & Benchmarks
 
