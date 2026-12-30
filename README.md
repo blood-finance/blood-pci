@@ -1,10 +1,31 @@
-# `blood-pci`
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg" />
+    <img src="assets/banner-dark.svg" alt="blood-pci — Luhn/mod-10 validation, BIN classification & monotonic fail-closed PAN redaction" width="100%" />
+  </picture>
+</div>
 
-**A pure, deterministic, zero-capability (`caps: []`) PCI card-data validation, BIN/IIN classification, and monotonic display-redaction library written in [Blood](https://github.com/anomalyco/blood).**
+<p align="center">
+  <strong>Luhn/mod-10 validation, BIN classification &amp; monotonic fail-closed PAN redaction.</strong>
+</p>
 
-> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.28`). Not audited and **not** a substitute for PCI-DSS certification, encryption, HSM key management, tokenization, or full cardholder data environment (CDE) controls. Do not deploy to production cardholder data environments without an independent security and PCI-DSS assessment.
+<p align="center">
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.26-dc2626?style=flat-square" alt="Blood 0.0.26" /></a>
+  <img src="https://img.shields.io/badge/caps-none%20%5B%5D-dc2626?style=flat-square" alt="caps: []" />
+  <a href="https://github.com/jackrdye/blood-mutants"><img src="https://img.shields.io/badge/mutants-100.00%25-238636?style=flat-square" alt="Mutation kill rate 100.00%" /></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-1f6feb?style=flat-square" alt="MIT OR Apache-2.0" /></a>
+</p>
 
-Declares **`caps: []`** in `package.blood`, uses **zero production `needs { ... }` host services**, and performs **zero floating-point operations**.
+<p align="center">
+  <a href="#verification--performance-scorecard">Scorecard</a> ·
+  <a href="#install">Quickstart</a> ·
+  <a href="#quick-example">Demo</a> ·
+  <a href="https://github.com/blood-finance">Blood Finance Org</a>
+</p>
+
+> [!WARNING]
+> **Pre-alpha / unaudited.** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Not audited and not intended for production real-money funds — use synthetic data only.
 
 ## Verification & Performance Scorecard
 
